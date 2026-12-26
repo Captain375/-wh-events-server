@@ -40,6 +40,16 @@ async function refreshEvents() {
     const page = await browser.newPage();
     if (proxyAuth) await page.authenticate(proxyAuth);
 
+    await page.setRequestInterception(true);
+    page.on("request", (req) => {
+      const t = req.resourceType();
+      if (t === "image" || t === "stylesheet" || t === "font" || t === "media") {
+        req.abort();
+      } else {
+        req.continue();
+      }
+    });
+
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, "webdriver", { get: () => false });
       window.chrome = { runtime: {} };
@@ -76,11 +86,11 @@ async function refreshEvents() {
 
     const domain = ["william", "hill", ".com"].join("");
     const navRes = await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
-      waitUntil: "networkidle2",
-      timeout: 45000
+      waitUntil: "domcontentloaded",
+      timeout: 30000
     });
 
-    await new Promise((r) => setTimeout(r, 8000));
+    await new Promise((r) => setTimeout(r, 7000));
 
     const domData = await page.evaluate(() => {
       const items = [];
