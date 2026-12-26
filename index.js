@@ -3,7 +3,7 @@ const puppeteer = require("puppeteer-core");
 const chromium = require("@sparticuz/chromium");
 const app = express();
 
-let cache = { wh: [], updatedAt: 0, lastError: null };
+let cache = { wh: [], updatedAt: 0, lastError: null, debug: {} };
 
 async function refreshEvents() {
   let browser;
@@ -20,36 +20,71 @@ async function refreshEvents() {
     );
     await page.setExtraHTTPHeaders({ "Accept-Language": "en-GB,en;q=0.9" });
 
+    const found = new Map();
+
+    // Intercept all XHR / JSON API calls made by the page
+    page.on("response", async (res) => {
+      try {
+        const ct = res.headers()["content-type"] || "";
+        if (!ct.includes("json") && !ct.includes("text")) return;
+        const txt = await res.text();
+        if (!txt.includes("OB_EV")) return;
+
+        const regex = /"(OB_EV\d+)"[^}]{0,500}?"name"\s*:\s*"([^"]+?\s+(?:v|vs)\s+[^"]+?)"/gi;
+        let m;
+        while ((m = regex.exec(txt)) !== null) {
+          if (!found.has(m[1])) {
+            found.set(m[1], {
+              eventId: m[1],
+              eventName: m[2].replace(/\\u002F/g, "/"),
+              startDateTime: new Date().toISOString()
+            });
+          }
+        }
+      } catch {}
+    });
+
     const domain = ["william", "hill", ".com"].join("");
     await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
       waitUntil: "networkidle2",
       timeout: 35000
     });
 
-    const events = await page.evaluate(() => {
-      const found = new Map();
-      document.querySelectorAll('a[href*="OB_EV"]').forEach((a) => {
-        const m = a.href.match(/(OB_EV\d+)/);
-        let name = (a.innerText || a.getAttribute("title") || "").trim().replace(/\s+/g, " ");
-        if (!name) {
-          const slug = a.href.split("/").pop() || "";
-          if (slug.includes("-v-")) name = slug.replace(/-/g, " ");
-        }
-        if (m && name && /\bv\b|\bvs\b/i.test(name)) {
-          found.set(m[1], {
-            eventId: m[1],
-            eventName: name,
-            startDateTime: new Date().toISOString()
-          });
-        }
+    // Give dynamic SPA 4 seconds to finish loading matches
+    await new Promise((r) => setTimeout(r, 4000));
+
+    const domData = await page.evaluate(() => {
+      const items = [];
+      document.querySelectorAll('a[href*="OB_EV"], [data-entityid*="OB_EV"], [id*="OB_EV"]').forEach((el) => {
+        const raw = el.href || el.getAttribute("data-entityid") || el.id || "";
+        const m = raw.match(/(OB_EV\d+)/);
+        const name = (el.innerText || el.getAttribute("title") || "").trim().replace(/\s+/g, " ");
+        if (m && name) items.push({ eventId: m[1], eventName: name });
       });
-      return [...found.values()];
+      return {
+        finalUrl: location.href,
+        title: document.title,
+        bodySample: document.body ? document.body.innerText.slice(0, 200) : "",
+        items
+      };
     });
 
-    if (events.length > 0) {
-      cache = { wh: events, updatedAt: Date.now(), lastError: null };
+    for (const it of domData.items) {
+      if (!found.has(it.eventId) && /\bv\b|\bvs\b/i.test(it.eventName)) {
+        found.set(it.eventId, {
+          eventId: it.eventId,
+          eventName: it.eventName,
+          startDateTime: new Date().toISOString()
+        });
+      }
+    }
+
+    const list = [...found.values()];
+    if (list.length > 0) {
+      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { finalUrl: domData.finalUrl, title: domData.title } };
     } else {
-      cache.lastError = "No OB_EV links found on page";
+      cache.lastError = "No OB_EV matches found";
+      cache.debug = { finalUrl: domData.finalUrl, title: domData.title, bodySample: domData.bodySample };
     }
   } catch (e) {
     cache.lastError = e.message;
