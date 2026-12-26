@@ -8,7 +8,7 @@ let cache = { wh: [], updatedAt: 0, lastError: null, debug: {} };
 async function refreshEvents() {
   let browser;
   try {
-    const proxyRaw = process.env.PROXY_URL || "";
+    const proxyRaw = (process.env.PROXY_URL || "").trim();
     let proxyServer = null;
     let proxyAuth = null;
 
@@ -38,17 +38,9 @@ async function refreshEvents() {
     });
 
     const page = await browser.newPage();
-    if (proxyAuth) await page.authenticate(proxyAuth);
-
-    await page.setRequestInterception(true);
-    page.on("request", (req) => {
-      const t = req.resourceType();
-      if (t === "image" || t === "stylesheet" || t === "font" || t === "media") {
-        req.abort();
-      } else {
-        req.continue();
-      }
-    });
+    if (proxyAuth) {
+      await page.authenticate(proxyAuth);
+    }
 
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, "webdriver", { get: () => false });
@@ -87,7 +79,7 @@ async function refreshEvents() {
     const domain = ["william", "hill", ".com"].join("");
     const navRes = await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
       waitUntil: "domcontentloaded",
-      timeout: 30000
+      timeout: 35000
     });
 
     await new Promise((r) => setTimeout(r, 7000));
