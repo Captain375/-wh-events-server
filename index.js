@@ -75,12 +75,12 @@ async function refreshEvents() {
     });
 
     const domain = ["william", "hill", ".com"].join("");
-    await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
-      waitUntil: "domcontentloaded",
-      timeout: 35000
+    const navRes = await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
+      waitUntil: "networkidle2",
+      timeout: 45000
     });
 
-    await new Promise((r) => setTimeout(r, 5000));
+    await new Promise((r) => setTimeout(r, 8000));
 
     const domData = await page.evaluate(() => {
       const items = [];
@@ -93,6 +93,7 @@ async function refreshEvents() {
       return {
         finalUrl: location.href,
         title: document.title,
+        htmlLen: document.documentElement ? document.documentElement.innerHTML.length : 0,
         bodySample: document.body ? document.body.innerText.slice(0, 180) : "",
         items
       };
@@ -110,10 +111,10 @@ async function refreshEvents() {
 
     const list = [...found.values()];
     if (list.length > 0) {
-      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { finalUrl: domData.finalUrl, title: domData.title } };
+      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { status: navRes ? navRes.status() : null, title: domData.title } };
     } else {
       cache.lastError = "No OB_EV matches found";
-      cache.debug = { finalUrl: domData.finalUrl, title: domData.title, bodySample: domData.bodySample };
+      cache.debug = { status: navRes ? navRes.status() : null, htmlLen: domData.htmlLen, title: domData.title, bodySample: domData.bodySample };
     }
   } catch (e) {
     cache.lastError = e.message;
