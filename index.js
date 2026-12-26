@@ -1,26 +1,18 @@
 const express = require("express");
 const puppeteer = require("puppeteer-core");
 const chromium = require("@sparticuz/chromium");
+const proxyChain = require("proxy-chain");
 const app = express();
 
 let cache = { wh: [], updatedAt: 0, lastError: null, debug: {} };
 
 async function refreshEvents() {
   let browser;
+  let localProxy = null;
   try {
     const proxyRaw = (process.env.PROXY_URL || "").trim();
-    let proxyServer = null;
-    let proxyAuth = null;
-
     if (proxyRaw) {
-      const u = new URL(proxyRaw);
-      proxyServer = `${u.protocol}//${u.hostname}:${u.port}`;
-      if (u.username || u.password) {
-        proxyAuth = {
-          username: decodeURIComponent(u.username),
-          password: decodeURIComponent(u.password)
-        };
-      }
+      localProxy = await proxyChain.anonymizeProxy(proxyRaw);
     }
 
     const launchArgs = [
@@ -28,7 +20,7 @@ async function refreshEvents() {
       "--disable-blink-features=AutomationControlled",
       "--window-size=1366,768"
     ];
-    if (proxyServer) launchArgs.push(`--proxy-server=${proxyServer}`);
+    if (localProxy) launchArgs.push(`--proxy-server=${localProxy}`);
 
     browser = await puppeteer.launch({
       args: launchArgs,
@@ -38,9 +30,6 @@ async function refreshEvents() {
     });
 
     const page = await browser.newPage();
-    if (proxyAuth) {
-      await page.authenticate(proxyAuth);
-    }
 
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, "webdriver", { get: () => false });
@@ -123,6 +112,7 @@ async function refreshEvents() {
     console.error("Scrape error:", e.message);
   } finally {
     if (browser) await browser.close();
+    if (localProxy) await proxyChain.closeAnonymizedProxy(localProxy, true).catch(() => {});
   }
 }
 
