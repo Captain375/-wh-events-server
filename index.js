@@ -1,40 +1,28 @@
 const express = require("express");
 const puppeteer = require("puppeteer-core");
 const chromium = require("@sparticuz/chromium");
-const proxyChain = require("proxy-chain");
 const app = express();
 
 let cache = { wh: [], updatedAt: 0, lastError: null, debug: {} };
 
 async function refreshEvents() {
   let browser;
-  let localProxy = null;
   try {
-    const proxyRaw = (process.env.PROXY_URL || "").trim();
-    if (proxyRaw) {
-      localProxy = await proxyChain.anonymizeProxy(proxyRaw);
-    }
-
-    const launchArgs = [
-      ...chromium.args,
-      "--disable-blink-features=AutomationControlled",
-      "--window-size=1366,768"
-    ];
-    if (localProxy) launchArgs.push(`--proxy-server=${localProxy}`);
-
     browser = await puppeteer.launch({
-      args: launchArgs,
+      args: [
+        ...chromium.args,
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1366,768"
+      ],
       defaultViewport: { width: 1366, height: 768 },
       executablePath: await chromium.executablePath(),
       headless: chromium.headless
     });
 
     const page = await browser.newPage();
-
     await page.evaluateOnNewDocument(() => {
       Object.defineProperty(navigator, "webdriver", { get: () => false });
       window.chrome = { runtime: {} };
-      Object.defineProperty(navigator, "languages", { get: () => ["en-GB", "en"] });
     });
 
     await page.setUserAgent(
@@ -43,11 +31,13 @@ async function refreshEvents() {
     await page.setExtraHTTPHeaders({ "Accept-Language": "en-GB,en;q=0.9" });
 
     const found = new Map();
+    const trace = [];
 
+    // Capture any OB_EV IDs in network responses
     page.on("response", async (res) => {
       try {
         const ct = res.headers()["content-type"] || "";
-        if (!ct.includes("json") && !ct.includes("text")) return;
+        if (!ct.includes("json") && !ct.includes("text") && !ct.includes("html")) return;
         const txt = await res.text();
         if (!txt.includes("OB_EV")) return;
 
@@ -65,54 +55,55 @@ async function refreshEvents() {
       } catch {}
     });
 
-    const domain = ["william", "hill", ".com"].join("");
-    const navRes = await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
-      waitUntil: "domcontentloaded",
-      timeout: 35000
-    });
+    const sources = [
+      "https://oddschecker.com",
+      "https://oddschecker.com"
+    ];
 
-    await new Promise((r) => setTimeout(r, 7000));
+    for (const src of sources) {
+      try {
+        const res = await page.goto(src, { waitUntil: "domcontentloaded", timeout: 25000 });
+        await new Promise((r) => setTimeout(r, 4000));
 
-    const domData = await page.evaluate(() => {
-      const items = [];
-      document.querySelectorAll('a[href*="OB_EV"], [data-entityid*="OB_EV"], [id*="OB_EV"]').forEach((el) => {
-        const raw = el.href || el.getAttribute("data-entityid") || el.id || "";
-        const m = raw.match(/(OB_EV\d+)/);
-        const name = (el.innerText || el.getAttribute("title") || "").trim().replace(/\s+/g, " ");
-        if (m && name) items.push({ eventId: m[1], eventName: name });
-      });
-      return {
-        finalUrl: location.href,
-        title: document.title,
-        htmlLen: document.documentElement ? document.documentElement.innerHTML.length : 0,
-        bodySample: document.body ? document.body.innerText.slice(0, 180) : "",
-        items
-      };
-    });
-
-    for (const it of domData.items) {
-      if (!found.has(it.eventId) && /\bv\b|\bvs\b/i.test(it.eventName)) {
-        found.set(it.eventId, {
-          eventId: it.eventId,
-          eventName: it.eventName,
-          startDateTime: new Date().toISOString()
+        const info = await page.evaluate(() => {
+          const items = [];
+          document.querySelectorAll('a[href*="OB_EV"], [data-track*="OB_EV"], [data-url*="OB_EV"]').forEach((el) => {
+            const raw = el.href || el.getAttribute("data-track") || el.getAttribute("data-url") || "";
+            const m = raw.match(/(OB_EV\d+)/);
+            const row = el.closest("tr, [class*='match'], [class*='event']") || el;
+            const name = (row.innerText || el.innerText || "").split("\n")[0].trim();
+            if (m && name) items.push({ eventId: m[1], eventName: name });
+          });
+          return { title: document.title, len: document.documentElement.innerHTML.length, items };
         });
+
+        trace.push({ src, status: res ? res.status() : null, title: info.title, count: info.items.length });
+        for (const it of info.items) {
+          if (!found.has(it.eventId)) {
+            found.set(it.eventId, {
+              eventId: it.eventId,
+              eventName: it.eventName,
+              startDateTime: new Date().toISOString()
+            });
+          }
+        }
+        if (found.size > 0) break;
+      } catch (err) {
+        trace.push({ src, error: err.message });
       }
     }
 
     const list = [...found.values()];
     if (list.length > 0) {
-      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { status: navRes ? navRes.status() : null, title: domData.title } };
+      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { trace } };
     } else {
-      cache.lastError = "No OB_EV matches found";
-      cache.debug = { status: navRes ? navRes.status() : null, htmlLen: domData.htmlLen, title: domData.title, bodySample: domData.bodySample };
+      cache.lastError = "No OB_EV matches found on sources";
+      cache.debug = { trace };
     }
   } catch (e) {
     cache.lastError = e.message;
-    console.error("Scrape error:", e.message);
   } finally {
     if (browser) await browser.close();
-    if (localProxy) await proxyChain.closeAnonymizedProxy(localProxy, true).catch(() => {});
   }
 }
 
