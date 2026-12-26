@@ -1,33 +1,18 @@
 const express = require("express");
-const puppeteer = require("puppeteer");
-const fs = require("fs");
-const path = require("path");
+const puppeteer = require("puppeteer-core");
+const chromium = require("@sparticuz/chromium");
 const app = express();
 
 let cache = { wh: [], updatedAt: 0, lastError: null };
-
-function findChrome() {
-  const dir = path.join(__dirname, "chrome-bin");
-  if (!fs.existsSync(dir)) return undefined;
-  const stack = [dir];
-  while (stack.length) {
-    const cur = stack.pop();
-    for (const f of fs.readdirSync(cur)) {
-      const p = path.join(cur, f);
-      if (fs.statSync(p).isDirectory()) stack.push(p);
-      else if (f === "chrome") return p;
-    }
-  }
-  return undefined;
-}
 
 async function refreshEvents() {
   let browser;
   try {
     browser = await puppeteer.launch({
-      executablePath: findChrome(),
-      headless: "new",
-      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
+      args: chromium.args,
+      defaultViewport: chromium.defaultViewport,
+      executablePath: await chromium.executablePath(),
+      headless: chromium.headless
     });
     const page = await browser.newPage();
     await page.setUserAgent(
