@@ -9,12 +9,24 @@ async function refreshEvents() {
   let browser;
   try {
     browser = await puppeteer.launch({
-      args: chromium.args,
-      defaultViewport: chromium.defaultViewport,
+      args: [
+        ...chromium.args,
+        "--disable-blink-features=AutomationControlled",
+        "--window-size=1366,768"
+      ],
+      defaultViewport: { width: 1366, height: 768 },
       executablePath: await chromium.executablePath(),
       headless: chromium.headless
     });
     const page = await browser.newPage();
+
+    await page.evaluateOnNewDocument(() => {
+      Object.defineProperty(navigator, "webdriver", { get: () => false });
+      window.chrome = { runtime: {} };
+      Object.defineProperty(navigator, "languages", { get: () => ["en-GB", "en"] });
+      Object.defineProperty(navigator, "plugins", { get: () => [1, 2, 3] });
+    });
+
     await page.setUserAgent(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     );
@@ -22,7 +34,6 @@ async function refreshEvents() {
 
     const found = new Map();
 
-    // Intercept all XHR / JSON API calls made by the page
     page.on("response", async (res) => {
       try {
         const ct = res.headers()["content-type"] || "";
@@ -45,46 +56,50 @@ async function refreshEvents() {
     });
 
     const domain = ["william", "hill", ".com"].join("");
-    await page.goto(`https://sports.${domain}/betting/en-gb/football/in-play`, {
-      waitUntil: "networkidle2",
-      timeout: 35000
-    });
+    const urls = [
+      `https://sports.${domain}/betting/en-intl/football/in-play`,
+      `https://sports.${domain}/betting/en-gb/football/in-play`
+    ];
 
-    // Give dynamic SPA 4 seconds to finish loading matches
-    await new Promise((r) => setTimeout(r, 4000));
+    let lastDom = {};
+    for (const u of urls) {
+      await page.goto(u, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await new Promise((r) => setTimeout(r, 4000));
 
-    const domData = await page.evaluate(() => {
-      const items = [];
-      document.querySelectorAll('a[href*="OB_EV"], [data-entityid*="OB_EV"], [id*="OB_EV"]').forEach((el) => {
-        const raw = el.href || el.getAttribute("data-entityid") || el.id || "";
-        const m = raw.match(/(OB_EV\d+)/);
-        const name = (el.innerText || el.getAttribute("title") || "").trim().replace(/\s+/g, " ");
-        if (m && name) items.push({ eventId: m[1], eventName: name });
-      });
-      return {
-        finalUrl: location.href,
-        title: document.title,
-        bodySample: document.body ? document.body.innerText.slice(0, 200) : "",
-        items
-      };
-    });
-
-    for (const it of domData.items) {
-      if (!found.has(it.eventId) && /\bv\b|\bvs\b/i.test(it.eventName)) {
-        found.set(it.eventId, {
-          eventId: it.eventId,
-          eventName: it.eventName,
-          startDateTime: new Date().toISOString()
+      lastDom = await page.evaluate(() => {
+        const items = [];
+        document.querySelectorAll('a[href*="OB_EV"], [data-entityid*="OB_EV"], [id*="OB_EV"]').forEach((el) => {
+          const raw = el.href || el.getAttribute("data-entityid") || el.id || "";
+          const m = raw.match(/(OB_EV\d+)/);
+          const name = (el.innerText || el.getAttribute("title") || "").trim().replace(/\s+/g, " ");
+          if (m && name) items.push({ eventId: m[1], eventName: name });
         });
+        return {
+          finalUrl: location.href,
+          title: document.title,
+          bodySample: document.body ? document.body.innerText.slice(0, 180) : "",
+          items
+        };
+      });
+
+      for (const it of lastDom.items) {
+        if (!found.has(it.eventId) && /\bv\b|\bvs\b/i.test(it.eventName)) {
+          found.set(it.eventId, {
+            eventId: it.eventId,
+            eventName: it.eventName,
+            startDateTime: new Date().toISOString()
+          });
+        }
       }
+      if (found.size > 0) break;
     }
 
     const list = [...found.values()];
     if (list.length > 0) {
-      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { finalUrl: domData.finalUrl, title: domData.title } };
+      cache = { wh: list, updatedAt: Date.now(), lastError: null, debug: { finalUrl: lastDom.finalUrl, title: lastDom.title } };
     } else {
       cache.lastError = "No OB_EV matches found";
-      cache.debug = { finalUrl: domData.finalUrl, title: domData.title, bodySample: domData.bodySample };
+      cache.debug = { finalUrl: lastDom.finalUrl, title: lastDom.title, bodySample: lastDom.bodySample };
     }
   } catch (e) {
     cache.lastError = e.message;
